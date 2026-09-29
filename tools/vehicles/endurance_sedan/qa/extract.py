@@ -109,6 +109,10 @@ def main():
                           "normal_length_max":max(lengths,default=None),
                           "bounds_source_m": [[min((p[i] for p in vertices), default=None) for i in range(3)],
                                               [max((p[i] for p in vertices), default=None) for i in range(3)]]})
+        if 'shared_lod_levels' in obj:
+            inventory[-1].update(shared_lod_levels=list(obj['shared_lod_levels']),
+                                 parent=obj.parent.name if obj.parent else None,
+                                 source_components=json.loads(obj.get('source_components', 'null')))
         evaluated.to_mesh_clear()
     print("QA_EVALUATED_GEOMETRY " + str(len(meshes)), flush=True)
     semantics = [obj for obj in bpy.data.objects if obj.type == "EMPTY" and obj.name != "RigControls"]
@@ -166,6 +170,12 @@ def main():
                     "nonmanifold_edges": sum(r["nonmanifold_edges"] for r in inventory),
                     "geometry_payload_sha256": hashlib.sha256((out / "evaluated-meshes.json.gz").read_bytes()).hexdigest(),
                     "probe_script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest()})
+    shared = [row for row in shipping if 'shared_lod_levels' in row]
+    if shared:
+        logical = dict(lod_triangles)
+        for row in shared:
+            logical['2'] += row['triangles']
+        summary['shipping_logical_lod_triangles'] = logical
     (out / "evaluated-inventory.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
     assert hashlib.sha256(source.read_bytes()).hexdigest() == before, "Frozen source changed during probe."
     print("QA_SOURCE_READ_ONLY_OK " + json.dumps({"meshes": len(meshes), "poses": len(poses), "source_sha256": before}), flush=True)

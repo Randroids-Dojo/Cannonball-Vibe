@@ -14,6 +14,7 @@ def main():
     parser.add_argument("--mutation", required=True, choices=[
         "unapplied-scale", "missing-semantic-node", "external-texture",
         "unparked-control", "hardpoint-drift", "degenerate-triangle",
+        "shared-lod-declaration", "shared-static-parent",
     ])
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
     if args.output.resolve() == args.source.resolve():
@@ -48,6 +49,14 @@ def main():
         obj = bpy.data.objects.new("LOD0_NegativeDegenerateTriangle", mesh)
         bpy.data.collections["Asset"].objects.link(obj)
         obj.parent = bpy.data.objects["AssetRoot"]
+    elif args.mutation in ("shared-lod-declaration", "shared-static-parent"):
+        shared = [obj for obj in bpy.data.objects if 'shared_lod_levels' in obj]
+        if len(shared) != 1:
+            raise ValueError('Shared-static negative requires one actual declared source member')
+        if args.mutation == 'shared-lod-declaration':
+            shared[0]['shared_lod_levels'] = [1, 0]
+        else:
+            shared[0].parent = bpy.data.objects['Visual_LOD1']
     args.output.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.wm.save_as_mainfile(filepath=str(args.output.resolve()), compress=True)
     print("CANNONBALL_SEDAN_NEGATIVE_SOURCE_CREATED mutation=" + args.mutation)

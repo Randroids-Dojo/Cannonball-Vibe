@@ -403,6 +403,8 @@ async function verifyAsset() {
   for (const path of Object.keys(first.textures)) compare(`two clean texture outputs: ${path}`, first.textures[path], second.textures[path]);
   const blenderFields = ["required_nodes", "triangles", "triangle_total", "lod0_triangle_total", "collision_triangle_total", "materials", "textures", "texture_bytes_total", "budgets", "bounds_meters", "hardpoints", "specification_sha256", "budget_contract_sha256", "export_validator_sha256", "gltf_profile_sha256", "source_preview_only", "validation_scope", "export_options"];
   const godotFields = ["required_nodes", "all_required_nodes_resolved", "script_reference_present", "automation_id", "glb_sha256", "generated_scene_sha256", "wrapper_sha256", "specification_sha256", "import_settings_sha256", "profile_sha256", "validator_sha256", "transitive_release_dependencies", "runtime_adapter_input_sha256", "wheelbase_meters", "track_meters", "rear_track_meters", "lod_count", "damage_zone_count", "hardpoint_measurements", "runtime_setup_values", "collision_policy_verified", "measured_dimensions_m", "screen_specular"];
+  blenderFields.push("logical_lod_triangles", "shared_static_lod");
+  godotFields.push("shared_static_lod");
   compareFields("Blender repeat", load(join(first.directory, "blender.json")), load(join(second.directory, "blender.json")), blenderFields);
   compareFields("Exported triangle inspection repeat", load(join(first.directory, "blender.json")).glb_geometry,
     load(join(second.directory, "blender.json")).glb_geometry, ["status", "sha256", "triangles", "minimum_triangle_area_m2", "area_threshold_m2", "defects"]);
@@ -414,8 +416,11 @@ async function verifyAsset() {
     compareFields("Delivered Blender inventory", load(join(first.directory, "blender.json")), load(blenderInventory), blenderFields);
     compareFields("Delivered Godot inventory", load(join(first.directory, "godot.json")), load(godotInventory), godotFields);
   }
-  for (const [mutation, expectedText] of [["unapplied-scale", "nonunit scale"], ["missing-semantic-node", "Missing semantic nodes"],
-    ["external-texture", "Unpacked texture"], ["unparked-control", "must be parked"], ["hardpoint-drift", "hardpoint drift"], ["degenerate-triangle", "degenerate evaluated"]]) {
+  const sourceNegatives = [["unapplied-scale", "nonunit scale"], ["missing-semantic-node", "Missing semantic nodes"],
+    ["external-texture", "Unpacked texture"], ["unparked-control", "must be parked"], ["hardpoint-drift", "hardpoint drift"], ["degenerate-triangle", "degenerate evaluated"]];
+  if (load(join(first.directory, "blender.json")).shared_static_lod.length > 0)
+    sourceNegatives.push(["shared-lod-declaration", "Shared static LOD:"], ["shared-static-parent", "Shared static LOD:"]);
+  for (const [mutation, expectedText] of sourceNegatives) {
     const directory = join(output, `negative-${mutation}`), invalid = join(directory, "source.blend");
     mkdirSync(directory);
     await run(`mutate-${mutation}`, blender, ["--background", "--factory-startup", "--python-exit-code", "1", "--python", "tools/vehicles/mutate_endurance_sedan.py", "--", "--source", source, "--output", invalid, "--mutation", mutation]);

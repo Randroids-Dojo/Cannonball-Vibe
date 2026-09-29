@@ -93,12 +93,36 @@ def inventory(report, payload, source_sha):
     counts = {str(lod): sum(row['triangles'] for row in shipping if row['name'].startswith(f'LOD{lod}_')) for lod in range(3)}
     if counts != report['shipping_lod_triangles'] or any(value <= 0 for value in counts.values()):
         raise ValueError('All three declared LOD inventories must be present and exact')
+    shared = [row for row in rows if 'shared_lod_levels' in row]
+    logical = dict(counts)
+    if shared:
+        if len(shared) != 1:
+            raise ValueError('Shared static geometry must have one actual instance')
+        row = shared[0]
+        declared = row['shared_lod_levels']
+        sources = row.get('source_components')
+        if (type(declared) is not list or declared != [1, 2]
+                or any(type(level) is not int for level in declared)
+                or not row['name'].startswith('LOD1_Batch_')
+                or not row['name'].endswith('_Visual_LOD1_Material_Paint_BoundaryRemainder')
+                or row.get('parent') != 'AssetRoot' or row['source_preview_only']
+                or row['material_names'] != ['Material_Paint']
+                or type(sources) is not list or not sources
+                or any(type(name) is not str or not name.startswith('LOD0_') for name in sources)
+                or len(set(sources)) != len(sources)
+                or {'LOD0_FrontBumper', 'LOD0_FrontFender_L', 'LOD0_FrontFender_R'}.intersection(sources)):
+            raise ValueError('Invalid shared static logical/source domain')
+        logical['2'] += row['triangles']
+        if report.get('shipping_logical_lod_triangles') != logical:
+            raise ValueError('Shared static logical counts do not match actual geometry')
+    elif 'shipping_logical_lod_triangles' in report:
+        raise ValueError('Unexpected logical count declaration without shared geometry')
     total = sum(row['triangles'] for row in shipping)
     collision = sum(row['triangles'] for row in shipping if row['name'].startswith('Collision'))
     materials = sorted({name for row in shipping for name in row['material_names'] if name})
     if total != report['shipping_triangle_total'] or collision != report['shipping_collision_triangles'] or materials != report['shipping_materials']:
         raise ValueError('Source budget totals do not match actual evaluated rows')
-    if counts['0'] > 150000 or total > 200000 or not 0 < collision <= 128 or len(materials) > 32:
+    if max(logical.values()) > 150000 or total > 200000 or not 0 < collision <= 128 or len(materials) > 32:
         raise ValueError('Provisional Q044 content ceiling exceeded')
     if report['opening_sample_steps'] != 100 or report['pose_count'] != 645:
         raise ValueError('Native645-pose inventory incomplete')

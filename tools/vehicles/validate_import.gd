@@ -14,6 +14,7 @@ const REQUIRED_NODES := [
 
 var _errors: Array[String] = []
 var _name_counts := {}
+const SharedStaticContract = preload("res://tools/vehicles/pack_imported_scene.gd")
 
 
 func _source_point(value: Array) -> Vector3:
@@ -460,6 +461,13 @@ func _validate() -> void:
 		_fail("Instantiated wrapper has no ImportedAsset child")
 		return
 	if vehicle == "endurance-sedan":
+		var shared_plan: Dictionary = SharedStaticContract.shared_static_plan(args.glb)
+		var shared_check: Dictionary = SharedStaticContract.shared_static_observe(asset, shared_plan, false)
+		if not shared_check.errors.is_empty():
+			_fail(str(shared_check.errors))
+			instance.free()
+			return
+		inventory.shared_static_lod = shared_check
 		var expected_specular := _expected_screen_specular(args.glb)
 		if not _errors.is_empty():
 			instance.free()

@@ -4,7 +4,6 @@ The caller binds source/constructor/helper bytes independently. This module
 does not open/save sources, export files, render, or author missing provenance.
 """
 import collections
-import copy
 import json
 
 import bpy
@@ -78,6 +77,7 @@ def verify_originals(before, empties, raw_capture, modifier_capture):
 
 def verify_live(collection, lower, entries, *, original_names, expected_members, geometry, hook):
     """Reject ghost comparison objects, stale metadata and incomplete membership."""
+    from . import shared_static40
     names = [obj.name for obj in lower]
     if len(names) != len(set(names)) or any(obj.type != 'MESH' for obj in lower):
         raise ValueError('Ambiguous final lower-LOD object inventory')
@@ -131,7 +131,9 @@ def verify_live(collection, lower, entries, *, original_names, expected_members,
                 raise ValueError('Original-only component provenance mismatch')
         elif sources != [entry.get('source_component')]:
             raise ValueError('Missing final single-source component provenance')
-        members[level].update(sources)
+        logical_levels = shared_static40.declaration(obj, entry, original_members=True)
+        for logical_level in logical_levels or (int(level),):
+            members[str(logical_level)].update(sources)
         count = geometry.evaluated_counts(obj)
         actual_counts[obj.name] = count
         if any(count[k] for k in BAD):
@@ -159,6 +161,8 @@ def verify_live(collection, lower, entries, *, original_names, expected_members,
     if members != expected:
         raise ValueError('Complete retained source-member multiplicity failed')
     counts = {'0': 0, '1': 0, '2': 0}
+    logical_counts = dict(counts)
+    shared_members = []
     collision = {}
     material_names = set()
     inventory = []
@@ -173,6 +177,12 @@ def verify_live(collection, lower, entries, *, original_names, expected_members,
         elif obj.name.startswith(('LOD0_', 'LOD1_', 'LOD2_')):
             role = obj.name[:4]
             counts[obj.name[3]] += value['triangles']
+            logical_levels = shared_static40.declaration(obj)
+            for logical_level in logical_levels or (int(obj.name[3]),):
+                logical_counts[str(logical_level)] += value['triangles']
+            if logical_levels:
+                shared_members.append({'name': obj.name, 'levels': list(logical_levels),
+                                       'triangles': value['triangles']})
             material_names.update(material.name for material in obj.data.materials if material)
         else:
             raise ValueError('Unclassified actual Asset mesh: ' + obj.name)
@@ -183,6 +193,11 @@ def verify_live(collection, lower, entries, *, original_names, expected_members,
     budget = {'counts': counts, 'collision': collision, 'total': total,
               'materials': sorted(material_names), 'material_count': len(material_names),
               'passed': counts['0'] <= 150000 and total <= 200000 and len(material_names) <= 32}
+    if shared_members:
+        if len(shared_members) != 1:
+            raise ValueError('One declared shared static paint assembly is allowed')
+        budget.update(logical_counts=logical_counts, shared_static_meshes=shared_members)
+        budget['passed'] &= max(logical_counts.values()) <= 150000
     return {'budget': budget, 'all_actual_asset_meshes': inventory,
             'actual_global_mesh_count': len(actual_all), 'final_lower_mesh_count': len(names),
             'retained_members': {k: sorted(v.elements()) for k, v in members.items()},

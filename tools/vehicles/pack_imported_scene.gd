@@ -19,6 +19,10 @@ func _init() -> void:
 		quit(2)
 		return
 	var specular_plan := _screen_specular_plan(args[0]) if vehicle == "endurance-sedan" else {}
+	var shared_plan := shared_static_plan(args[0]) if vehicle == "endurance-sedan" else {"members": {}, "errors": []}
+	if not shared_plan.errors.is_empty():
+		push_error(str(shared_plan.errors))
+		_failed = true
 	if _failed:
 		quit(1)
 		return
@@ -28,6 +32,12 @@ func _init() -> void:
 		quit(1)
 		return
 	var instance := source.instantiate()
+	var shared_check := shared_static_observe(instance, shared_plan, true)
+	if not shared_check.errors.is_empty():
+		push_error(str(shared_check.errors))
+		instance.free()
+		quit(1)
+		return
 	if vehicle == "endurance-sedan":
 		_bind_screen_specular(instance, specular_plan)
 		if _failed:
@@ -78,9 +88,272 @@ func _init() -> void:
 		return
 	normalized.store_string(text)
 	normalized.close()
+	var reloaded := ResourceLoader.load(args[1], "PackedScene", ResourceLoader.CACHE_MODE_IGNORE) as PackedScene
+	if reloaded == null:
+		push_error("Could not reopen normalized scene")
+		instance.free()
+		quit(1)
+		return
+	var reopened := reloaded.instantiate()
+	var reopened_shared := shared_static_observe(reopened, shared_plan, false, "detached")
+	reopened.free()
+	if not reopened_shared.errors.is_empty():
+		push_error(str(reopened_shared.errors))
+		instance.free()
+		quit(1)
+		return
 	instance.free()
 	print("CANNONBALL_PACKED_GLTF_OK output=%s" % args[1])
 	quit(0)
+
+
+static func _shared_failure(message: String) -> Dictionary:
+	return {"members": {}, "errors": ["SHARED_STATIC_LOD: " + message]}
+
+
+static func _shared_index(value: Variant, length: int) -> bool:
+	return typeof(value) in [TYPE_INT, TYPE_FLOAT] and is_finite(float(value)) and float(value) >= 0.0 and float(value) < length and float(value) == int(value)
+
+
+static func _shared_levels(value: Variant) -> bool:
+	return value is Array and value.size() == 2 and typeof(value[0]) in [TYPE_INT, TYPE_FLOAT] and typeof(value[1]) in [TYPE_INT, TYPE_FLOAT] and value[0] == 1 and value[1] == 2
+
+
+static func shared_static_plan(path: String) -> Dictionary:
+	# Read the delivered GLB each time. Saved adapter metadata is not authority.
+	var bytes := FileAccess.get_file_as_bytes(path)
+	if bytes.size() < 20 or bytes.decode_u32(0) != 0x46546c67 or bytes.decode_u32(4) != 2 or bytes.decode_u32(8) != bytes.size() or bytes.decode_u32(16) != 0x4e4f534a:
+		return _shared_failure("invalid GLB header")
+	var json_size := bytes.decode_u32(12)
+	if json_size > bytes.size() - 20:
+		return _shared_failure("invalid GLB JSON length")
+	var document: Variant = JSON.parse_string(bytes.slice(20, 20 + json_size).get_string_from_utf8())
+	if not document is Dictionary or not document.get("nodes") is Array:
+		return _shared_failure("invalid GLB node inventory")
+	var nodes: Array = document.nodes
+	var parents := {}
+	var names := {}
+	for index in nodes.size():
+		var node: Variant = nodes[index]
+		if not node is Dictionary or not node.get("extras", {}) is Dictionary or not node.get("children", []) is Array:
+			return _shared_failure("malformed source node")
+		var name: String = str(node.get("name", ""))
+		names[name] = int(names.get(name, 0)) + 1
+		for child in node.get("children", []):
+			if not _shared_index(child, nodes.size()) or parents.has(int(child)):
+				return _shared_failure("ambiguous source parent")
+			parents[int(child)] = index
+	var members := {}
+	for index in nodes.size():
+		var node: Dictionary = nodes[index]
+		var extras: Dictionary = node.get("extras", {})
+		if node.has("shared_lod_levels") or extras.has("metadata/shared_lod_levels"):
+			return _shared_failure("reserved direct source metadata")
+		if not extras.has("shared_lod_levels"):
+			continue
+		var name: String = str(node.get("name", ""))
+		if not _shared_levels(extras.shared_lod_levels) or not name.begins_with("LOD1_Batch_") or not name.ends_with("_Visual_LOD1_Material_Paint_BoundaryRemainder") or names[name] != 1 or not parents.has(index) or nodes[parents[index]].get("name") != "AssetRoot" or names.get("AssetRoot") != 1 or typeof(extras.get("lod_index")) not in [TYPE_INT, TYPE_FLOAT] or extras.lod_index != 1:
+			return _shared_failure("invalid shared levels, identity or static parent")
+		if node.has("skin") or node.has("weights") or not node.get("children", []).is_empty():
+			return _shared_failure("shared geometry must be a leaf static mesh")
+		var seen := {}
+		var ancestor: int = index
+		while ancestor >= 0:
+			if seen.has(ancestor):
+				return _shared_failure("cyclic source hierarchy")
+			seen[ancestor] = true
+			var transform: Dictionary = nodes[ancestor]
+			if transform.get("matrix", [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]) != [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] or transform.get("translation", [0, 0, 0]) != [0, 0, 0] or transform.get("rotation", [0, 0, 0, 1]) != [0, 0, 0, 1] or transform.get("scale", [1, 1, 1]) != [1, 1, 1]:
+				return _shared_failure("nonidentity static source frame")
+			ancestor = int(parents.get(ancestor, -1))
+		for animation in document.get("animations", []):
+			if not animation is Dictionary or not animation.get("channels") is Array:
+				return _shared_failure("malformed source animation")
+			for channel in animation.channels:
+				if not channel is Dictionary or not channel.get("target") is Dictionary or seen.has(int(channel.target.get("node", -1))):
+					return _shared_failure("animated shared source chain")
+		var sources: Variant = JSON.parse_string(str(extras.get("source_components", "null")))
+		if not sources is Array or sources.is_empty():
+			return _shared_failure("missing source component inventory")
+		var source_names := {}
+		for source_name in sources:
+			if not source_name is String or not source_name.begins_with("LOD0_") or source_names.has(source_name) or source_name in ["LOD0_FrontBumper", "LOD0_FrontFender_L", "LOD0_FrontFender_R"]:
+				return _shared_failure("invalid shared source component")
+			source_names[source_name] = true
+		var meshes: Variant = document.get("meshes")
+		var accessors: Variant = document.get("accessors")
+		var materials: Variant = document.get("materials")
+		if not meshes is Array or not accessors is Array or not materials is Array or not _shared_index(node.get("mesh"), meshes.size()):
+			return _shared_failure("invalid source mesh index")
+		for other_index in nodes.size():
+			if other_index == index:
+				continue
+			var other: Dictionary = nodes[other_index]
+			var other_name := str(other.get("name", ""))
+			if other.get("mesh", -1) == node.mesh or (other_name.begins_with("LOD2_Batch_") and other_name.ends_with("_Visual_LOD2_Material_Paint_BoundaryRemainder")):
+				return _shared_failure("duplicate physical shared source instance retained")
+		var mesh: Variant = meshes[int(node.mesh)]
+		if not mesh is Dictionary or not mesh.get("primitives") is Array or mesh.primitives.size() != 1 or mesh.has("weights"):
+			return _shared_failure("one static paint primitive required")
+		var primitive: Variant = mesh.primitives[0]
+		if not primitive is Dictionary or primitive.get("mode", 4) != 4 or primitive.has("targets") or not primitive.get("attributes") is Dictionary or not _shared_index(primitive.get("material"), materials.size()) or materials[int(primitive.material)].get("name") != "Material_Paint":
+			return _shared_failure("non-paint or non-triangle shared primitive")
+		var field_counts := {}
+		for field in ["POSITION", "NORMAL", "TEXCOORD_0"]:
+			if not _shared_index(primitive.attributes.get(field), accessors.size()):
+				return _shared_failure("missing shared vertex field")
+			var accessor: Dictionary = accessors[int(primitive.attributes[field])]
+			var count: Variant = accessor.get("count")
+			if typeof(count) not in [TYPE_INT, TYPE_FLOAT] or not is_finite(float(count)) or count <= 0 or float(count) != int(count):
+				return _shared_failure("invalid shared vertex count")
+			field_counts[field] = int(count)
+		if field_counts.POSITION != field_counts.NORMAL or field_counts.POSITION != field_counts.TEXCOORD_0 or not _shared_index(primitive.get("indices"), accessors.size()):
+			return _shared_failure("incomplete indexed shared field domain")
+		var index_count: Variant = accessors[int(primitive.indices)].get("count")
+		if typeof(index_count) not in [TYPE_INT, TYPE_FLOAT] or not is_finite(float(index_count)) or index_count <= 0 or float(index_count) != int(index_count) or int(index_count) % 3 != 0:
+			return _shared_failure("invalid shared triangle count")
+		members[name] = {"name": name, "parent": "AssetRoot", "levels": [1, 2],
+			"vertices": field_counts.POSITION, "triangles": int(index_count) / 3,
+			"source_components": sources, "material": "Material_Paint"}
+	if members.size() > 1:
+		return _shared_failure("only one shared static assembly is supported")
+	if members.is_empty():
+		return {"members": members, "errors": []}
+	# Bind complete native fields from a separately loaded raw import. Godot may
+	# compress/reorder mesh fields, so compare the saved wrapper to this actual
+	# pinned-import result without inventing a source-space error allowance.
+	var raw_scene := ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP) as PackedScene
+	if raw_scene == null:
+		return _shared_failure("could not read the actual raw imported scene")
+	var raw := raw_scene.instantiate()
+	var pending: Array[Node] = [raw]
+	var found := {}
+	while not pending.is_empty():
+		var node := pending.pop_back() as Node
+		for child in node.get_children():
+			pending.append(child)
+		var name := str(node.name)
+		if not members.has(name):
+			continue
+		if found.has(name) or not node is MeshInstance3D or node.mesh == null or node.mesh.get_surface_count() != 1:
+			raw.free()
+			return _shared_failure("ambiguous raw native shared mesh")
+		found[name] = true
+		members[name]["native_fields_sha256"] = _shared_native_fields(node, raw)
+		var paint := _shared_paint_response(node.mesh.surface_get_material(0), "bound")
+		if paint.has("error"):
+			raw.free()
+			return _shared_failure(paint.error)
+		members[name]["native_paint_response"] = paint
+	raw.free()
+	if found.size() != members.size():
+		return _shared_failure("raw import omitted declared shared geometry")
+	return {"members": members, "errors": []}
+
+
+static func _shared_native_fields(node: MeshInstance3D, asset: Node) -> String:
+	var chain: Array = []
+	var current: Node = node
+	while current != asset and current != null:
+		chain.append([str(current.name), current.transform if current is Node3D else null])
+		current = current.get_parent()
+	var fields := [chain, node.mesh.surface_get_arrays(0), node.mesh.surface_get_format(0),
+		node.mesh.surface_get_primitive_type(0), node.mesh.get_blend_shape_count()]
+	var hashing := HashingContext.new()
+	hashing.start(HashingContext.HASH_SHA256)
+	hashing.update(var_to_bytes(fields))
+	return hashing.finish().hex_encode()
+
+
+static func _shared_paint_response(material: Material, texture_state: String) -> Dictionary:
+	if not material is StandardMaterial3D or texture_state not in ["bound", "detached"]:
+		return {"error": "unsupported native paint or texture state"}
+	var values: Array = []
+	var textures := {}
+	var properties := material.get_property_list()
+	properties.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return str(a.name) < str(b.name))
+	for property in properties:
+		var name: String = str(property.name)
+		if (int(property.usage) & PROPERTY_USAGE_STORAGE) == 0 or name.begins_with("metadata/") or name in ["resource_name", "resource_path", "resource_local_to_scene"]:
+			continue
+		var value: Variant = material.get(name)
+		var texture_property: bool = int(property.type) == TYPE_OBJECT and "Texture2D" in str(property.get("hint_string", ""))
+		if texture_property:
+			if value == null:
+				continue
+			if texture_state == "detached" or not value is Texture2D or value.resource_path.is_empty() or not FileAccess.file_exists(value.resource_path):
+				return {"error": "unexpected or unbound native paint texture"}
+			textures[name] = {"class": value.get_class(), "width": value.get_width(), "height": value.get_height(),
+				"source_sha256": FileAccess.get_sha256(value.resource_path)}
+			continue
+		if value is Object:
+			return {"error": "unexpected paint script, pass or nontexture resource"}
+		values.append([name, value])
+	var hashing := HashingContext.new()
+	hashing.start(HashingContext.HASH_SHA256)
+	hashing.update(var_to_bytes(values))
+	return {"scalar_state_sha256": hashing.finish().hex_encode(), "texture_sources": textures,
+		"texture_scope": "actual native texture class/dimensions and source bytes; shader sampling requires rendered QA"}
+
+
+static func shared_static_observe(asset: Node, plan: Dictionary, normalize: bool, texture_state: String = "bound") -> Dictionary:
+	if not plan.errors.is_empty():
+		return plan
+	var remaining: Dictionary = plan.members.duplicate(true)
+	var rows: Array = []
+	var pending: Array[Node] = [asset]
+	var to_normalize: Array[Node] = []
+	while not pending.is_empty():
+		var node := pending.pop_back() as Node
+		for child in node.get_children():
+			pending.append(child)
+		var extras: Variant = node.get_meta("extras", {})
+		if not extras is Dictionary:
+			return _shared_failure("invalid imported extras")
+		var raw_declared: bool = extras.has("shared_lod_levels")
+		var direct_declared: bool = node.has_meta("shared_lod_levels")
+		if not raw_declared and not direct_declared and not plan.members.has(str(node.name)):
+			continue
+		var name := str(node.name)
+		if not remaining.has(name) or not raw_declared or not _shared_levels(extras.shared_lod_levels) or typeof(extras.get("lod_index")) not in [TYPE_INT, TYPE_FLOAT] or extras.lod_index != 1:
+			return _shared_failure("missing, duplicate or undeclared imported member: " + name)
+		if normalize and direct_declared:
+			return _shared_failure("reserved normalized metadata already present")
+		if not normalize and (not direct_declared or typeof(node.get_meta("shared_lod_levels")) != TYPE_PACKED_INT32_ARRAY or node.get_meta("shared_lod_levels") != PackedInt32Array([1, 2])):
+			return _shared_failure("missing or changed typed normalized declaration")
+		if not node is MeshInstance3D or node.mesh == null or not node.get_parent() is Node3D or str(node.get_parent().name) != "AssetRoot" or node.get_parent().transform != Transform3D.IDENTITY or node.transform != Transform3D.IDENTITY or node.mesh.get_surface_count() != 1 or node.mesh.get_blend_shape_count() != 0 or node.skin != null or node.get_child_count() != 0:
+			return _shared_failure("invalid imported static mesh structure")
+		var expected: Dictionary = remaining[name]
+		if JSON.parse_string(str(extras.get("source_components", "null"))) != expected.source_components:
+			return _shared_failure("imported source component inventory differs")
+		var material: Material = node.get_active_material(0)
+		if material == null or material != node.mesh.surface_get_material(0) or material.resource_name != "Material_Paint" or node.material_override != null or node.material_overlay != null or node.mesh.surface_get_primitive_type(0) != Mesh.PRIMITIVE_TRIANGLES:
+			return _shared_failure("imported shared paint response/primitive differs")
+		var arrays: Array = node.mesh.surface_get_arrays(0)
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+		var uv: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		if vertices.size() != expected.vertices or normals.size() != vertices.size() or uv.size() != vertices.size() or indices.size() != int(expected.triangles) * 3:
+			return _shared_failure("imported shared field counts differ")
+		if _shared_native_fields(node, asset) != expected.native_fields_sha256:
+			return _shared_failure("imported shared fields or ancestor frames differ from raw import")
+		var paint := _shared_paint_response(material, texture_state)
+		if paint.has("error"):
+			return _shared_failure(paint.error)
+		if paint.scalar_state_sha256 != expected.native_paint_response.scalar_state_sha256 or (texture_state == "bound" and paint.texture_sources != expected.native_paint_response.texture_sources):
+			return _shared_failure("imported shared paint response differs from raw import")
+		rows.append(expected.duplicate(true))
+		to_normalize.append(node)
+		remaining.erase(name)
+	if not remaining.is_empty():
+		return _shared_failure("declared source member absent from import")
+	if normalize:
+		for node in to_normalize:
+			node.set_meta("shared_lod_levels", PackedInt32Array([1, 2]))
+	return {"errors": [], "members": rows, "physical_instances": rows.size(),
+		"texture_state": texture_state,
+		"declaration": "exact static [1,2]; actual stored instance counted once"}
 
 
 func _strip_texture_uids(text: String) -> String:

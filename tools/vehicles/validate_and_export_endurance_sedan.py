@@ -15,6 +15,7 @@ from mathutils import Vector
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from endurance_sedan.geometry import evaluated_counts  # noqa: E402
+from endurance_sedan.distance_lod import shared_static40  # noqa: E402
 from glb_geometry import inspect as inspect_geometry  # noqa: E402
 from validate_and_export_hero_gt import REQUIRED_NODES, export_glb, inspect_glb  # noqa: E402
 
@@ -119,10 +120,23 @@ def main():
             ev.to_mesh_clear()
     actual_min=[min(p[i] for p in bounds) for i in range(3)];actual_max=[max(p[i] for p in bounds) for i in range(3)]
     lod_triangles={str(i):sum(c for n,c in counts.items() if n.startswith('LOD'+str(i)+'_')) for i in range(3)}
-    if not args.inspect_only and not (lod_triangles['0']>lod_triangles['1']>lod_triangles['2']>0):errors.append('All three declared LODs must contain decreasing real geometry')
+    logical_lod_triangles=dict(lod_triangles)
+    shared_static=[]
+    for obj in objects:
+        if shared_static40.KEY not in obj:
+            continue
+        declared=shared_static40.declaration(obj, original_members=True)
+        logical_lod_triangles['2']+=counts[obj.name]
+        shared_static.append({'name':obj.name,'levels':list(declared),'parent':obj.parent.name,
+            'triangles':counts[obj.name],'material':'Material_Paint',
+            'source_components':json.loads(obj['source_components'])})
+    if len(shared_static)>1:
+        errors.append('Only one shared static paint assembly is allowed')
+    if not args.inspect_only and not (logical_lod_triangles['0']>logical_lod_triangles['1']>logical_lod_triangles['2']>0):
+        errors.append('All three declared logical LODs must contain decreasing real geometry')
     collision=sum(c for n,c in counts.items() if n.startswith('CollisionProxy'))
     budgets=contract['budgets']
-    for label,value,maximum in [('LOD0',lod_triangles['0'],budgets['triangles_lod0_max']),('all geometry',sum(counts.values()),budgets['triangles_total_max']),('materials',len(materials),budgets['materials_max']),('collision',collision,budgets['collision_triangles_max'])]:
+    for label,value,maximum in [('active LOD',max(logical_lod_triangles.values()),budgets['triangles_lod0_max']),('all geometry',sum(counts.values()),budgets['triangles_total_max']),('materials',len(materials),budgets['materials_max']),('collision',collision,budgets['collision_triangles_max'])]:
         if value>maximum:errors.append(f'{label} budget {value} > {maximum}')
     hardpoints={}
     for name,expected in spec['hardpoints_source_m'].items():
@@ -141,6 +155,8 @@ def main():
     inventory={'schema_version':1,'asset_id':'endurance-sedan','stage':scene['production_stage'],'status':'failed' if errors else 'passed','errors':errors,'blender_version':bpy.app.version_string,'blender_build_hash':bpy.app.build_hash.decode(),'required_nodes':sorted(required),'nodes':sorted(names),'meshes':meshes,'triangles':dict(sorted(counts.items())),'triangle_total':sum(counts.values()),'lod0_triangle_total':lod_triangles['0'],'lod_triangles':lod_triangles,'collision_triangle_total':collision,'materials':sorted(materials),'textures':textures,'texture_bytes_total':texture_bytes,'budgets':budgets,'bounds_source_m':{'minimum':actual_min,'maximum':actual_max,'size':[b-a for a,b in zip(actual_min,actual_max)]},'hardpoints':hardpoints,'source_axes':{'forward':'+Y','up':'+Z'},'godot_axes':{'forward':'-Z','up':'+Y'},'metric_scale':1,'identity_scales':True,'portable_paths':True,'source':{'path':str(args.source),'sha256':digest(args.source)},'specification_sha256':digest(spec_path),'budget_contract_sha256':digest(contract_path),'human_approval_reference':None}
     args.inventory.parent.mkdir(parents=True,exist_ok=True)
     inventory['status']='failed' if errors else ('passed' if args.inspect_only else 'export_pending')
+    inventory['logical_lod_triangles']=logical_lod_triangles
+    inventory['shared_static_lod']=shared_static
     inventory['source_preview_only']=bool(scene.get('surface_preview_only',False))
     inventory['export_validator_sha256']=digest(Path(__file__))
     if source_binding_check is not None:
@@ -166,6 +182,8 @@ def main():
     inventory['source_triangles']=inventory['triangles']
     inventory['source_nodes']=inventory['nodes']
     inventory['export_batch_mapping']=batch_export(asset)
+    for row in shared_static:
+        shared_static40.declaration(bpy.data.objects[row['name']])
     batch_counts={obj.name:evaluated_counts(obj) for obj in asset.all_objects if obj.type=='MESH'}
     if sum(item['triangles'] for item in batch_counts.values())!=inventory['triangle_total']:
         inventory['status']='failed'

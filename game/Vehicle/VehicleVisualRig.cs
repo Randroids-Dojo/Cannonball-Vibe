@@ -54,6 +54,7 @@ public sealed partial class VehicleVisualRig : Node3D
     private readonly Basis[] _suspensionRestBases = new Basis[4];
     private readonly Basis[] _wheelRestBases = new Basis[4];
     private readonly List<GeometryInstance3D>[] _distributedLods = [[], [], []];
+    private readonly List<MeshInstance3D> _sharedStaticLowerMeshes = [];
     private readonly List<MeshInstance3D> _damageIndicators = [];
     private readonly Godot.Collections.Dictionary _automationState = new();
     private readonly List<Light3D> _lamps = [];
@@ -111,10 +112,48 @@ public sealed partial class VehicleVisualRig : Node3D
         _lod2 = (Node3D)resolved["Visual_LOD2"];
         ChaseCameraTarget = (Node3D)resolved["Camera_ChaseTarget"];
         CockpitCameraAnchor = (Node3D)resolved["Camera_Cockpit"];
+        var shared = new List<MeshInstance3D>();
+        foreach (var node in Descendants(this))
+        {
+            const string declaration = "shared_lod_levels";
+            var declared = node.HasMeta(declaration);
+            if (node.HasMeta("extras") && node.GetMeta("extras").Obj is Godot.Collections.Dictionary extras)
+            {
+                using (extras)
+                    if (extras.ContainsKey(declaration) && !declared)
+                        throw new InvalidOperationException("Shared static LOD declaration lacks adapter-normalized metadata.");
+            }
+            if (!declared) continue;
+            if (RigSetup.AssetId != "endurance-sedan" || !RigSetup.DistributedLodGeometry ||
+                node is not MeshInstance3D instance || instance.GetParent() != resolved["AssetRoot"] ||
+                !instance.Name.ToString().StartsWith("LOD1_", StringComparison.Ordinal))
+                throw new InvalidOperationException("Shared static LOD requires a sedan LOD1 mesh directly under AssetRoot.");
+            var value = instance.GetMeta(declaration);
+            if (value.VariantType != Variant.Type.PackedInt32Array ||
+                !value.AsInt32Array().SequenceEqual(new[] { 1, 2 }))
+                throw new InvalidOperationException("Shared static LOD levels must be adapter-normalized PackedInt32Array([1, 2]).");
+            using var mesh = instance.Mesh;
+            if (mesh is not ArrayMesh arrayMesh || mesh.GetSurfaceCount() != 1 ||
+                arrayMesh.SurfaceGetPrimitiveType(0) != Mesh.PrimitiveType.Triangles ||
+                arrayMesh.SurfaceGetArrayLen(0) == 0)
+                throw new InvalidOperationException("Shared static LOD requires one nonempty triangle mesh surface.");
+            using var skin = instance.Skin;
+            if (skin is not null || instance.GetBlendShapeCount() != 0)
+                throw new InvalidOperationException("Shared static LOD cannot contain skin or blend-shape deformation.");
+            using var material = mesh.SurfaceGetMaterial(0);
+            if (material?.ResourceName != "Material_Paint")
+                throw new InvalidOperationException("Shared static LOD requires the declared static paint material.");
+            shared.Add(instance);
+        }
+        if (shared.Count > 1)
+            throw new InvalidOperationException("Shared static LOD permits only one declared static paint mesh.");
+        // Validate the complete optional domain before registering any member.
+        _sharedStaticLowerMeshes.AddRange(shared);
         if (RigSetup.DistributedLodGeometry)
         {
             foreach (var geometry in Descendants(this).OfType<GeometryInstance3D>())
             {
+                if (geometry is MeshInstance3D mesh && _sharedStaticLowerMeshes.Contains(mesh)) continue;
                 for (var lod = 0; lod < _distributedLods.Length; lod++)
                 {
                     if (geometry.Name.ToString().StartsWith($"LOD{lod}_", StringComparison.Ordinal))
@@ -214,6 +253,10 @@ public sealed partial class VehicleVisualRig : Node3D
                     geometry.Visible = level == ActiveLod;
                 }
             }
+            // A shared instance must be assigned once; putting it in both
+            // exclusive lists would let the later list hide it at LOD1.
+            foreach (var geometry in _sharedStaticLowerMeshes)
+                geometry.Visible = ActiveLod is 1 or 2;
             return;
         }
         SetVisualVisibility(_lod0, ActiveLod == 0);

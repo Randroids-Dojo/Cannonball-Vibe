@@ -562,6 +562,13 @@ def apply(collection, lods, *, binding, expected_binding_digest, reference, api,
         geometry=base_args['geometry'], hook=hook, api=api, shell_certificate=base_args['shell_certificate'],
         original_names=set(before), expected_members=expected_members,
         modifier_capture=base_args['modifier_capture'], material_capture=material_capture)
+    shared_proof = None
+    if 'shared_static_lower40' in base_args['profile']:
+        from . import shared_static40
+        final, entries, shared_proof = shared_static40.apply(collection, final, entries,
+            hook=hook, geometry=base_args['geometry'], api=api, material_capture=material_capture)
+        shared_static40.verify(final, entries, shared_proof, base, hook=hook,
+            geometry=base_args['geometry'], api=api, material_capture=material_capture)
     api.verify_originals(before, empties, base_args['raw_capture'], base_args['modifier_capture'])
     rows, certificates = [], []
     for obj in final:
@@ -570,7 +577,8 @@ def apply(collection, lods, *, binding, expected_binding_digest, reference, api,
         certificates.append(base_args['shell_certificate'](row))
     require(all(c['status'] == 'passed' for c in certificates), 'Final complete indexed-shell failure')
     hashes = {obj.name: digest(hook.raw_fields(obj)) for obj in final}
-    live = replacement['live']
+    live = api.verify_live(collection, final, entries, original_names=set(before),
+        expected_members=expected_members, geometry=base_args['geometry'], hook=hook)
     report = {'status': 'passed-native-construction' if live['budget']['passed'] else 'failed-budget',
         'profile_digest': base['profile_digest'], 'live': live,
         'distance_tire_replacement': replacement,
@@ -580,4 +588,6 @@ def apply(collection, lods, *, binding, expected_binding_digest, reference, api,
         'original_raw_mesh_modifier_hashes': {n: digest(v) for n, v in before.items()},
         'source_meshes_preserved': len(before), 'original_empty_field_digest': digest(empties),
         'source_saves': 0, 'exports': 0, 'GPU': False, 'human_approval_reference': None}
+    if shared_proof is not None:
+        report['shared_static_lower40'] = shared_proof
     return final, report, {'meshes': rows, 'lod_construction': entries}

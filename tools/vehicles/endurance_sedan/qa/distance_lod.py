@@ -83,6 +83,16 @@ def verify_result(context, before, material_before, lower, proof, payload):
         original_names=set(material_before), expected_members=expected_members,
         geometry=context['geometry'], hook=recipe)
     require(live == proof['live'], 'Final live replay differs')
+    from ..distance_lod import shared_static40
+    if shared_static40.SELECTOR in context['profile']:
+        require(shared_static40.SELECTOR in proof, 'Missing selected shared static native proof')
+        shared_static40.verify(lower, payload['lod_construction'], proof[shared_static40.SELECTOR],
+            proof['base_before_tire_replacement'], hook=recipe, geometry=context['geometry'],
+            api=api, material_capture=context['material_capture'])
+    else:
+        require(shared_static40.SELECTOR not in proof and
+                not any(shared_static40.KEY in obj for obj in bpy.data.objects),
+                'Undeclared shared static representation')
     expected_rows = {row['name']: row for row in payload['meshes']}
     require(set(expected_rows) == set(raw) and len(expected_rows) == len(payload['meshes']),
             'Complete payload mesh inventory differs')

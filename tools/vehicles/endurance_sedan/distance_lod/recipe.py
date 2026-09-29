@@ -103,6 +103,14 @@ def _validate_repaired_profile(profile, expected_digest):
 
 
 def validate_profile(profile, expected_digest):
+    if 'shared_static_lower40' in profile:
+        from .shared_static40 import POLICY as SHARED_POLICY
+        if digest(profile) != expected_digest or profile['shared_static_lower40'] != SHARED_POLICY:
+            raise ValueError('Caller-locked shared static LOD representation differs')
+        baseline = dict(profile)
+        baseline.pop('shared_static_lower40')
+        validate_profile(baseline, digest(baseline))
+        return
     if 'distant_lids40' in profile:
         from .lid_policy40 import POLICY as LID_POLICY
         if digest(profile) != expected_digest or profile['distant_lids40'] != LID_POLICY:
